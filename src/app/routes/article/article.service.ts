@@ -4,6 +4,19 @@ import HttpException from '../../models/http-exception.model';
 import profileMapper from '../profile/profile.utils';
 import articleMapper from './article.mapper';
 import { Tag } from '../tag/tag.model';
+import { logEvent } from '../../logger';
+
+const readingListInclude = (userId?: number) => {
+  if (userId) {
+    return {
+      readingListEntries: {
+        where: { userId },
+        select: { articleId: true },
+      },
+    };
+  }
+  return {};
+};
 
 const buildFindAllQuery = (query: any, id: number | undefined) => {
   const queries: any = [];
@@ -101,6 +114,7 @@ export const getArticles = async (query: any, id?: number) => {
           favoritedBy: true,
         },
       },
+      ...readingListInclude(id),
     },
   });
 
@@ -150,6 +164,7 @@ export const getFeed = async (offset: number, limit: number, id: number) => {
           favoritedBy: true,
         },
       },
+      ...readingListInclude(id),
     },
   });
 
@@ -232,6 +247,7 @@ export const createArticle = async (article: any, id: number) => {
           favoritedBy: true,
         },
       },
+      ...readingListInclude(id),
     },
   });
 
@@ -263,6 +279,7 @@ export const getArticle = async (slug: string, id?: number) => {
           favoritedBy: true,
         },
       },
+      ...readingListInclude(id),
     },
   });
 
@@ -376,6 +393,7 @@ export const updateArticle = async (article: any, slug: string, id: number) => {
           favoritedBy: true,
         },
       },
+      ...readingListInclude(id),
     },
   });
 
@@ -559,8 +577,140 @@ export const deleteComment = async (id: number, userId: number) => {
   });
 };
 
+const findVisibleArticleBySlug = async (slug: string, userId?: number) => {
+  const article = await prisma.article.findUnique({
+    where: { slug },
+    include: {
+      author: {
+        select: {
+          id: true,
+          demo: true,
+        },
+      },
+    },
+  });
+
+  if (!article) return null;
+  if (article.author.demo) return article;
+  if (userId && article.author.id === userId) return article;
+  return null;
+};
+
+export const addToReadingList = async (slug: string, userId: number) => {
+  const article = await findVisibleArticleBySlug(slug, userId);
+
+  if (!article) {
+    throw new HttpException(404, { errors: { article: ['not found'] } });
+  }
+
+  try {
+    await prisma.readingListEntry.createMany({
+      data: [{ userId, articleId: article.id }],
+      skipDuplicates: true,
+    });
+  } catch (error: any) {
+    logEvent('error', 'readingList.addFailed', userId, slug, error);
+    throw error;
+  }
+
+  const updatedArticle = await prisma.article.findUnique({
+    where: { slug },
+    include: {
+      tagList: { select: { name: true } },
+      author: { select: { username: true, bio: true, image: true, followedBy: true } },
+      favoritedBy: true,
+      _count: { select: { favoritedBy: true } },
+      ...readingListInclude(userId),
+    },
+  });
+
+  if (!updatedArticle) {
+    throw new HttpException(404, { errors: { article: ['not found'] } });
+  }
+
+  return articleMapper(updatedArticle, userId);
+};
+
+export const removeFromReadingList = async (slug: string, userId: number) => {
+  const article = await findVisibleArticleBySlug(slug, userId);
+
+  if (!article) {
+    throw new HttpException(404, { errors: { article: ['not found'] } });
+  }
+
+  try {
+    await prisma.readingListEntry.deleteMany({
+      where: { userId, articleId: article.id },
+    });
+  } catch (error: any) {
+    logEvent('error', 'readingList.removeFailed', userId, slug, error);
+    throw error;
+  }
+
+  const updatedArticle = await prisma.article.findUnique({
+    where: { slug },
+    include: {
+      tagList: { select: { name: true } },
+      author: { select: { username: true, bio: true, image: true, followedBy: true } },
+      favoritedBy: true,
+      _count: { select: { favoritedBy: true } },
+      ...readingListInclude(userId),
+    },
+  });
+
+  if (!updatedArticle) {
+    throw new HttpException(404, { errors: { article: ['not found'] } });
+  }
+
+  return articleMapper(updatedArticle, userId);
+};
+
+export const getReadingList = async (query: any, userId: number) => {
+  const offset = Number(query.offset) || 0;
+  const limit = Number(query.limit) || 10;
+
+  const andQueries = buildFindAllQuery(query, userId);
+
+  const entries = await prisma.readingListEntry.findMany({
+    where: {
+      userId,
+      article: {
+        AND: andQueries,
+      },
+    },
+    orderBy: [{ savedAt: 'desc' }, { articleId: 'asc' }],
+    skip: offset,
+    take: limit,
+    include: {
+      article: {
+        include: {
+          tagList: { select: { name: true } },
+          author: { select: { username: true, bio: true, image: true, followedBy: true } },
+          favoritedBy: true,
+          _count: { select: { favoritedBy: true } },
+          ...readingListInclude(userId),
+        },
+      },
+    },
+  });
+
+  const articlesCount = await prisma.readingListEntry.count({
+    where: {
+      userId,
+      article: {
+        AND: andQueries,
+      },
+    },
+  });
+
+  return {
+    articles: entries.map((entry: any) => articleMapper(entry.article, userId)),
+    articlesCount,
+  };
+};
+
 export const favoriteArticle = async (slugPayload: string, id: number) => {
-  const { _count, ...article } = await prisma.article.update({
+  const updatedArticle = await prisma.article.update({
     where: {
       slug: slugPayload,
     },
@@ -591,22 +741,20 @@ export const favoriteArticle = async (slugPayload: string, id: number) => {
           favoritedBy: true,
         },
       },
+      ...readingListInclude(id),
     },
   });
 
-  const result = {
-    ...article,
-    author: profileMapper(article.author, id),
-    tagList: article?.tagList.map((tag: Tag) => tag.name),
-    favorited: article.favoritedBy.some((favorited: any) => favorited.id === id),
-    favoritesCount: _count?.favoritedBy,
+  return {
+    ...articleMapper(updatedArticle, id),
+    id: updatedArticle.id,
+    authorId: updatedArticle.authorId,
+    favoritedBy: updatedArticle.favoritedBy,
   };
-
-  return result;
 };
 
 export const unfavoriteArticle = async (slugPayload: string, id: number) => {
-  const { _count, ...article } = await prisma.article.update({
+  const updatedArticle = await prisma.article.update({
     where: {
       slug: slugPayload,
     },
@@ -637,16 +785,14 @@ export const unfavoriteArticle = async (slugPayload: string, id: number) => {
           favoritedBy: true,
         },
       },
+      ...readingListInclude(id),
     },
   });
 
-  const result = {
-    ...article,
-    author: profileMapper(article.author, id),
-    tagList: article?.tagList.map((tag: Tag) => tag.name),
-    favorited: article.favoritedBy.some((favorited: any) => favorited.id === id),
-    favoritesCount: _count?.favoritedBy,
+  return {
+    ...articleMapper(updatedArticle, id),
+    id: updatedArticle.id,
+    authorId: updatedArticle.authorId,
+    favoritedBy: updatedArticle.favoritedBy,
   };
-
-  return result;
 };

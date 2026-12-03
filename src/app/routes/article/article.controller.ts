@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import auth from '../auth/auth';
 import {
+  addToReadingList,
   addComment,
   createArticle,
   deleteArticle,
@@ -10,6 +11,8 @@ import {
   getArticles,
   getCommentsByArticle,
   getFeed,
+  getReadingList,
+  removeFromReadingList,
   unfavoriteArticle,
   updateArticle,
 } from './article.service';
@@ -76,6 +79,69 @@ router.post('/articles', auth.required, async (req: Request, res: Response, next
     next(error);
   }
 });
+
+/**
+ * Get reader's reading list
+ * @auth required
+ * @route {GET} /articles/reading-list
+ * @queryparam offset number of articles dismissed from the first one
+ * @queryparam limit number of articles returned
+ * @queryparam author filter by author
+ * @queryparam tag filter by tag
+ * @returns articles list of saved articles, articlesCount total count
+ */
+router.get(
+  '/articles/reading-list',
+  auth.required,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const result = await getReadingList(req.query, req.auth?.user?.id);
+      res.json(result);
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * Add article to reading list
+ * @auth required
+ * @route {POST} /articles/:slug/reading-list
+ * @param slug slug of the article
+ * @returns article with inReadingList: true
+ */
+router.post(
+  '/articles/:slug/reading-list',
+  auth.required,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const article = await addToReadingList(req.params.slug, req.auth?.user?.id);
+      res.json({ article });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * Remove article from reading list
+ * @auth required
+ * @route {DELETE} /articles/:slug/reading-list
+ * @param slug slug of the article
+ * @returns article with inReadingList: false
+ */
+router.delete(
+  '/articles/:slug/reading-list',
+  auth.required,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const article = await removeFromReadingList(req.params.slug, req.auth?.user?.id);
+      res.json({ article });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
 /**
  * Get unique article
